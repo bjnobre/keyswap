@@ -37,6 +37,7 @@ What currently works:
 - automatic keyboard discovery with `"devices": "auto"`
 - hotplug/re-discovery for keyboards that disappear and later return, using `/dev/input` notifications when available
 - CLI commands for managing mappings, validating config, controlling the user service, and reading its journal
+- keyboards are grabbed only after held keys are released, so a key held during startup, `keyswap restart`, or reconnect is not left stuck in the compositor
 
 What is still rough:
 
@@ -46,6 +47,44 @@ What is still rough:
 - text expansion is still timing-sensitive under some fast typing patterns
 - devices are accepted from config without strong keyboard-capability validation yet
 - no formal release process yet
+
+---
+
+## Installation
+
+There are two supported ways to run keyswap. Use one, not both.
+
+### Debian package
+
+```bash
+./manage-deb-package.sh build
+sudo apt install ../keyswap_*_all.deb
+```
+
+The package installs the daemon in `/usr/lib/keyswap`, the `keyswap` CLI in
+`/usr/bin`, the user unit in `/usr/lib/systemd/user`, a udev rule, and the
+fallback config in `/etc/keyswap/config.json`. See `debian/README.Debian` for
+group setup. `apt remove keyswap` keeps `/etc/keyswap/config.json`; only
+`apt purge` deletes it. `~/.config/keyswap` is never touched by the package.
+
+### Source checkout
+
+```bash
+./setup-local-keyswap.sh
+```
+
+This runs keyswap directly from the checkout. It creates
+`~/.config/keyswap/config.json` with `"devices": "auto"` if it does not exist,
+writes `~/.config/systemd/user/keyswap.service` pointing at this checkout,
+links `~/.local/bin/keyswap` to `bin/keyswap`, and enables the service. Pass
+device paths to pin devices, `--no-service` to skip enabling the service, and
+`--force-config` to overwrite an existing config. Code changes take effect
+after `keyswap restart`.
+
+Your user still needs read access to `/dev/input/event*` and write access to
+`/dev/uinput`, usually through the `input` (and on some systems `uinput`)
+group. `./purge-local-keyswap.sh` removes the local service and CLI link but
+keeps your config.
 
 ---
 
@@ -108,6 +147,34 @@ The CLI and JSON configuration both call typed replacements “expansions” and
 store them under `"expansions"`. Changes are validated before the original file
 is atomically replaced. Existing mappings are not overwritten unless `--force`
 is passed. The legacy `"sequences"` key is not accepted.
+
+Only `substitutions` interprets modifier combinations as keyboard shortcuts.
+Use uppercase modifier names separated by hyphens, followed by the main key:
+
+| Modifier | Key |
+| --- | --- |
+| `C` | Ctrl |
+| `S` | Shift |
+| `A` | Alt |
+| `M` | Meta / Super |
+
+For example, to insert text when pressing Ctrl+Shift+Alt+G:
+
+```bash
+keyswap add substitution C-S-A-g "great!!!"
+```
+
+Modifier order does not matter: `C-S-A-g` and `A-C-S-g` describe the same
+shortcut. Left and right modifier keys are both accepted. Use hyphens in the
+configuration and CLI, not plus signs.
+
+`expansions` matches literal typed text. An expansion trigger such as `A-C-S-g`
+requires typing those characters; pressing Ctrl+Shift+Alt+G does not activate
+it. Shift can be used to type uppercase letters and symbols, but expansion
+triggers do not interpret modifier names as shortcuts.
+
+After changing mappings, run `keyswap restart` to reload them in the running
+user service.
 
 Validate configuration without opening input devices or starting the daemon:
 
@@ -183,11 +250,27 @@ See the `LICENSE` file for the full license text.
 
 ---
 
+## Development
+
+Run the tests from the repository root:
+
+```bash
+python3 -m pytest -q tests
+```
+
+---
+
 ## Repository layout
 
 ```text
 .
 ├── keyswap.py
+├── bin/
+│   └── keyswap              # CLI wrapper; prefers a sibling keyswap.py
+├── manage-deb-package.sh    # version bumps and package builds
+├── setup-local-keyswap.sh   # run from this checkout as a user service
+├── purge-local-keyswap.sh   # undo the source-checkout setup
+├── tests/
 ├── config/
 │   └── config.json
 ├── systemd/
