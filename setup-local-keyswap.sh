@@ -8,6 +8,10 @@ USER_CONFIG_DIR="${HOME}/.config/${APP_NAME}"
 USER_CONFIG_FILE="${USER_CONFIG_DIR}/config.json"
 USER_SYSTEMD_DIR="${HOME}/.config/systemd/user"
 USER_SERVICE_FILE="${USER_SYSTEMD_DIR}/${APP_NAME}.service"
+USER_DROPIN_DIR="${USER_SYSTEMD_DIR}/${APP_NAME}.service.d"
+USER_BIN_DIR="${HOME}/.local/bin"
+USER_CLI_LINK="${USER_BIN_DIR}/${APP_NAME}"
+CLI_SCRIPT="${SCRIPT_DIR}/bin/${APP_NAME}"
 
 DEVICES=()
 FORCE_CONFIG=0
@@ -16,14 +20,17 @@ NO_SERVICE=0
 usage() {
   cat <<'EOF'
 Usage:
+  ./setup-local-keyswap.sh
   ./setup-local-keyswap.sh /dev/input/event0 [/dev/input/event21 ...]
-  ./setup-local-keyswap.sh --force-config /dev/input/event0 /dev/input/event21
-  ./setup-local-keyswap.sh --no-service /dev/input/event0 /dev/input/event21
+  ./setup-local-keyswap.sh --force-config
+  ./setup-local-keyswap.sh --no-service
 
 What it does:
   - checks for required runtime libraries
-  - creates ~/.config/keyswap/config.json if absent
-  - creates ~/.config/systemd/user/keyswap.service
+  - creates ~/.config/keyswap/config.json if absent, using "devices": "auto"
+    unless device paths are given
+  - creates ~/.config/systemd/user/keyswap.service running this checkout
+  - links ~/.local/bin/keyswap to this checkout's CLI
   - optionally enables and starts the user service
 
 Options:
@@ -66,9 +73,9 @@ parse_args() {
 
 validate() {
   [[ -f "${APP_SCRIPT}" ]] || die "missing ${APP_SCRIPT}"
-  ((${#DEVICES[@]} > 0)) || die "no input devices provided"
+  [[ -x "${CLI_SCRIPT}" ]] || die "missing ${CLI_SCRIPT}"
 
-  for dev in "${DEVICES[@]}"; do
+  for dev in "${DEVICES[@]+"${DEVICES[@]}"}"; do
     [[ -e "${dev}" ]] || die "device does not exist: ${dev}"
   done
 
@@ -92,14 +99,18 @@ write_config() {
 
   {
     echo "{"
-    echo '  "devices": ['
-    for i in "${!DEVICES[@]}"; do
-      comma=","
-      [[ $i -eq $((${#DEVICES[@]} - 1)) ]] && comma=""
-      printf '    "%s"%s\n' "${DEVICES[$i]}" "${comma}"
-    done
+    if ((${#DEVICES[@]} == 0)); then
+      echo '  "devices": "auto",'
+    else
+      echo '  "devices": ['
+      for i in "${!DEVICES[@]}"; do
+        comma=","
+        [[ $i -eq $((${#DEVICES[@]} - 1)) ]] && comma=""
+        printf '    "%s"%s\n' "${DEVICES[$i]}" "${comma}"
+      done
+      echo '  ],'
+    fi
     cat <<'EOF'
-  ],
   "substitutions": {
     "C-nk_minus": "=",
     "C-nk_delete": ".",
@@ -127,7 +138,7 @@ Description=Keyswap keyboard substitution daemon
 
 [Service]
 Type=simple
-ExecStart=${APP_SCRIPT} --log-level info
+ExecStart=/usr/bin/python3 ${APP_SCRIPT}
 WorkingDirectory=${SCRIPT_DIR}
 Restart=on-failure
 RestartSec=1
@@ -137,6 +148,22 @@ WantedBy=default.target
 EOF
 
   echo "Wrote user service: ${USER_SERVICE_FILE}"
+
+  if [[ -d "${USER_DROPIN_DIR}" ]]; then
+    echo "warning: ${USER_DROPIN_DIR} exists and may override this service; review or remove it." >&2
+  fi
+}
+
+link_cli() {
+  mkdir -p "${USER_BIN_DIR}"
+
+  if [[ -e "${USER_CLI_LINK}" && ! -L "${USER_CLI_LINK}" ]]; then
+    echo "warning: ${USER_CLI_LINK} exists and is not a symlink; leaving it unchanged." >&2
+    return
+  fi
+
+  ln -sfn "${CLI_SCRIPT}" "${USER_CLI_LINK}"
+  echo "Linked CLI: ${USER_CLI_LINK} -> ${CLI_SCRIPT}"
 }
 
 manual_test_hint() {
@@ -169,6 +196,9 @@ Config:
 Service:
   ${USER_SERVICE_FILE}
 
+CLI:
+  ${USER_CLI_LINK}
+
 Useful commands:
   systemctl --user restart ${APP_NAME}.service
   systemctl --user status ${APP_NAME}.service
@@ -178,9 +208,9 @@ Edit mappings:
   ${USER_CONFIG_FILE}
 
 Note:
-  Removable keyboards are better configured through stable paths
-  (/dev/input/by-path, /dev/input/by-id, or custom udev symlinks)
-  than through raw /dev/input/eventN numbers.
+  "devices": "auto" is recommended. If you pin devices manually, prefer
+  stable paths (/dev/input/by-path, /dev/input/by-id, or custom udev
+  symlinks) over raw /dev/input/eventN numbers.
 EOF
 }
 
@@ -189,6 +219,7 @@ main() {
   validate
   write_config
   write_service
+  link_cli
   manual_test_hint
 
   if [[ "${NO_SERVICE}" -eq 0 ]]; then
