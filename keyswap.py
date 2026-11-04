@@ -10,9 +10,11 @@ What it does:
 - Decodes typed characters through xkbcommon so layout-dependent text works better
 
 Notes:
-- This daemon expects real keyboard devices in the config
-- Removable devices may disappear and reappear with different /dev/input/eventN numbers
-- Prefer stable paths like /dev/input/by-path/... or custom udev symlinks when possible
+- "devices": "auto" discovers real keyboards and follows hotplug/reconnects
+- Static device paths are still accepted; prefer stable /dev/input/by-* paths
+  because /dev/input/eventN numbers can change after reconnects
+- Devices are grabbed only after their keys are released, so the compositor
+  never misses a key-up (for example, a stuck Super/Mod key)
 """
 
 from __future__ import annotations
@@ -54,6 +56,10 @@ AUTO_RESCAN_INTERVAL_SEC = 60.0
 AUTO_POLL_TIMEOUT_MS = 500
 INPUT_DIR = Path("/dev/input")
 VIRTUAL_HEALTH_INTERVAL_SEC = 5.0
+# A key held while its device is grabbed never sends key-up to the compositor,
+# which then keeps it pressed (e.g. a stuck Super/Mod key). Wait for release.
+GRAB_RELEASE_TIMEOUT_SEC = 3.0
+GRAB_RELEASE_POLL_SEC = 0.01
 
 # Linux inotify constants. Used to avoid rescanning /dev/input on a timer.
 IN_CREATE = 0x00000100
@@ -326,6 +332,7 @@ pending_expansion_match: dict[str, Any] | None = None
 pending_expansion_run: dict[str, Any] | None = None
 
 open_devices: list[InputDevice] = []
+deferred_grab_paths: set[str] = set()
 virtual_uinput: UInput | None = None
 virtual_output_monitor: "VirtualOutputMonitor | None" = None
 logger: logging.Logger | None = None
@@ -1803,11 +1810,50 @@ def open_configured_devices(device_paths: list[str]) -> tuple[list[InputDevice],
     return devices, failures
 
 
+def held_device_keys(dev: InputDevice) -> list[int]:
+    try:
+        return sorted(dev.active_keys())
+    except OSError:
+        return []
+
+
+def wait_for_keys_released(
+    dev: InputDevice,
+    timeout: float = GRAB_RELEASE_TIMEOUT_SEC,
+    poll_interval: float = GRAB_RELEASE_POLL_SEC,
+) -> list[int]:
+    """Wait until no key is physically held on dev; return keys still held."""
+    held = held_device_keys(dev)
+    if not held:
+        return held
+
+    logger.info(
+        "waiting for keys to be released before grabbing path=%s name=%s keys=%s",
+        dev.path,
+        dev.name,
+        [key_name(code) for code in held],
+    )
+    deadline = time.monotonic() + timeout
+    while held and time.monotonic() < deadline:
+        time.sleep(poll_interval)
+        held = held_device_keys(dev)
+    return held
+
+
 def grab_devices(devices: list[InputDevice]) -> list[InputDevice]:
     grabbed: list[InputDevice] = []
 
     for dev in devices:
         try:
+            still_held = wait_for_keys_released(dev)
+            if still_held:
+                logger.warning(
+                    "grabbing device with keys still held; the compositor may see them stuck "
+                    "until pressed again path=%s name=%s keys=%s",
+                    dev.path,
+                    dev.name,
+                    [key_name(code) for code in still_held],
+                )
             dev.grab()
             logger.info("grabbed device path=%s name=%s", dev.path, dev.name)
             grabbed.append(dev)
@@ -1882,15 +1928,37 @@ def drain_inotify_events(fd: int) -> None:
 def add_auto_discovered_devices(
     poller: select.poll,
     fd_to_device: dict[int, InputDevice],
-) -> None:
-    active_paths = {dev.path for dev in fd_to_device.values()}
+) -> bool:
+    """Grab newly discovered keyboards.
 
-    for path in discover_keyboard_device_paths():
+    Returns True when a keyboard was skipped because keys were held on it, so
+    the caller should retry soon instead of blocking the input loop.
+    """
+    active_paths = {dev.path for dev in fd_to_device.values()}
+    discovered_paths = discover_keyboard_device_paths()
+    deferred_grab_paths.intersection_update(discovered_paths)
+    retry_needed = False
+
+    for path in discovered_paths:
         if path in active_paths:
             continue
 
         try:
             dev = InputDevice(path)
+            held = held_device_keys(dev)
+            if held:
+                if path not in deferred_grab_paths:
+                    logger.info(
+                        "deferring grab until keys are released path=%s name=%s keys=%s",
+                        dev.path,
+                        dev.name,
+                        [key_name(code) for code in held],
+                    )
+                    deferred_grab_paths.add(path)
+                dev.close()
+                retry_needed = True
+                continue
+            deferred_grab_paths.discard(path)
             dev.grab()
             poller.register(dev.fd, select.POLLIN)
             fd_to_device[dev.fd] = dev
@@ -1903,6 +1971,8 @@ def add_auto_discovered_devices(
             logger.warning("auto-discovered keyboard is not accessible: %s", path)
         except OSError as exc:
             logger.warning("failed to add auto-discovered keyboard %s: %s", path, exc)
+
+    return retry_needed
 
 
 def remove_polled_device(
@@ -2184,14 +2254,13 @@ def main(argv: list[str] | None = None) -> int:
 
         if auto_discovery_enabled:
             if pending_auto_rescan:
-                add_auto_discovered_devices(poller, fd_to_device)
-                pending_auto_rescan = False
+                pending_auto_rescan = add_auto_discovered_devices(poller, fd_to_device)
                 last_auto_rescan = time.monotonic()
             elif (
                 input_dir_inotify_fd is None
                 and time.monotonic() - last_auto_rescan >= AUTO_RESCAN_INTERVAL_SEC
             ):
-                add_auto_discovered_devices(poller, fd_to_device)
+                pending_auto_rescan = add_auto_discovered_devices(poller, fd_to_device)
                 last_auto_rescan = time.monotonic()
 
         if not fd_to_device:

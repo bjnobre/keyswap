@@ -352,6 +352,97 @@ class DeviceReconnectTests(unittest.TestCase):
         self.assertEqual(fd_to_device, {})
 
 
+class FakeGrabDevice:
+    def __init__(self, path, held_snapshots, events=None):
+        self.path = path
+        self.name = "test keyboard"
+        self.fd = 40
+        self._snapshots = list(held_snapshots)
+        self.events = events if events is not None else []
+
+    def active_keys(self):
+        held = self._snapshots.pop(0) if len(self._snapshots) > 1 else self._snapshots[0]
+        self.events.append(("active_keys", list(held)))
+        return held
+
+    def grab(self):
+        self.events.append(("grab",))
+
+    def close(self):
+        self.events.append(("close",))
+
+
+class GrabWhileKeyHeldTests(unittest.TestCase):
+    def setUp(self):
+        self.original_logger = keyswap.logger
+        self.original_open_devices = keyswap.open_devices
+        keyswap.logger = logging.getLogger("keyswap-grab-test")
+        keyswap.open_devices = []
+        keyswap.deferred_grab_paths.clear()
+
+    def tearDown(self):
+        keyswap.logger = self.original_logger
+        keyswap.open_devices = self.original_open_devices
+        keyswap.deferred_grab_paths.clear()
+
+    def test_startup_grab_waits_until_held_modifier_is_released(self):
+        device = FakeGrabDevice(
+            "/dev/input/event0",
+            [[ecodes.KEY_LEFTMETA], [ecodes.KEY_LEFTMETA], []],
+        )
+
+        with patch.object(keyswap.time, "sleep"):
+            grabbed = keyswap.grab_devices([device])
+
+        self.assertEqual(grabbed, [device])
+        grab_index = device.events.index(("grab",))
+        self.assertEqual(device.events[grab_index - 1], ("active_keys", []))
+
+    def test_startup_grab_proceeds_after_timeout_when_key_stays_held(self):
+        device = FakeGrabDevice("/dev/input/event0", [[ecodes.KEY_LEFTMETA]])
+        clock = iter([0.0, 0.5, 1.0, 99.0])
+
+        with (
+            patch.object(keyswap.time, "sleep"),
+            patch.object(keyswap.time, "monotonic", side_effect=lambda: next(clock)),
+            self.assertLogs("keyswap-grab-test", level="WARNING") as logs,
+        ):
+            grabbed = keyswap.grab_devices([device])
+
+        self.assertEqual(grabbed, [device])
+        self.assertIn(("grab",), device.events)
+        self.assertIn("KEY_LEFTMETA", "\n".join(logs.output))
+
+    def test_hotplug_defers_grab_while_key_held_and_retries_after_release(self):
+        path = "/dev/input/event7"
+        held = [[ecodes.KEY_LEFTMETA]]
+        events = []
+        poller = SimpleNamespace(register=lambda _fd, _mask: None)
+        fd_to_device = {}
+
+        def open_device(device_path):
+            return FakeGrabDevice(device_path, [held[0]], events)
+
+        with (
+            patch.object(keyswap, "discover_keyboard_device_paths", return_value=[path]),
+            patch.object(keyswap, "InputDevice", side_effect=open_device),
+            patch.object(keyswap, "virtual_output_monitor", None),
+        ):
+            retry = keyswap.add_auto_discovered_devices(poller, fd_to_device)
+            self.assertTrue(retry)
+            self.assertNotIn(("grab",), events)
+            self.assertIn(("close",), events)
+            self.assertEqual(fd_to_device, {})
+
+            held[0] = []
+            retry = keyswap.add_auto_discovered_devices(poller, fd_to_device)
+
+        self.assertFalse(retry)
+        self.assertIn(("grab",), events)
+        self.assertEqual([dev.path for dev in fd_to_device.values()], [path])
+        self.assertEqual(keyswap.deferred_grab_paths, set())
+
+
 class DroppedEventRecoveryTests(unittest.TestCase):
     def setUp(self):
         keyswap.logger = logging.getLogger("keyswap-syn-dropped-test")
