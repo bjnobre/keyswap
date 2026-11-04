@@ -1,7 +1,9 @@
 #!/usr/bin/env sh
 set -eu
 
-script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+# Resolve symlinks so ~/.local/bin/keyswap -> checkout/bin/keyswap finds the checkout.
+script_path=$(readlink -f -- "$0")
+script_dir=$(dirname -- "$script_path")
 if [ -f "$script_dir/../keyswap.py" ]; then
     exec /usr/bin/env python3 "$script_dir/../keyswap.py" "$@"
 fi
