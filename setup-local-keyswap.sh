@@ -138,7 +138,7 @@ Description=Keyswap keyboard substitution daemon
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/python3 ${APP_SCRIPT}
+ExecStart=/usr/bin/python3 ${APP_SCRIPT} run
 WorkingDirectory=${SCRIPT_DIR}
 Restart=on-failure
 RestartSec=1
@@ -170,7 +170,7 @@ manual_test_hint() {
   cat <<EOF
 
 Manual test first:
-  python3 ${APP_SCRIPT} --verbose
+  python3 ${APP_SCRIPT} --verbose run
 
 If that works, the service should work too.
 EOF

@@ -216,6 +216,43 @@ class CliTests(unittest.TestCase):
             check=False,
         )
 
+    def test_call_without_arguments_prints_help_and_fails(self):
+        stderr = io.StringIO()
+        with (
+            patch.object(keyswap, "load_config") as load_config,
+            contextlib.redirect_stderr(stderr),
+            self.assertRaises(SystemExit) as raised,
+        ):
+            keyswap.main([])
+
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("usage:", stderr.getvalue())
+        load_config.assert_not_called()
+
+    def test_process_arguments_are_checked_when_argv_is_omitted(self):
+        with (
+            patch.object(keyswap.sys, "argv", ["keyswap.py"]),
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit) as raised,
+        ):
+            keyswap.parse_args()
+
+        self.assertEqual(raised.exception.code, 2)
+
+    def test_run_reaches_daemon_startup(self):
+        result, stdout, _stderr = self.run_cli("--dump-config", "run")
+
+        self.assertEqual(result, 0)
+        self.assertIn(str(self.config_path), stdout)
+
+    def test_service_units_pass_run(self):
+        root = MODULE_PATH.parent
+        unit = (root / "systemd" / "user" / "keyswap.service").read_text(encoding="utf-8")
+        setup = (root / "setup-local-keyswap.sh").read_text(encoding="utf-8")
+
+        self.assertIn("keyswap.py run\n", unit)
+        self.assertIn("${APP_SCRIPT} run\n", setup)
+
 
 if __name__ == "__main__":
     unittest.main()

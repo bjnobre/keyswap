@@ -530,6 +530,8 @@ def build_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dump-config", action="store_true")
     subparsers = parser.add_subparsers(dest="command")
 
+    subparsers.add_parser("run", help="Run the daemon in the foreground")
+
     list_parser = subparsers.add_parser("list", help="List configured mappings")
     list_parser.add_argument(
         "category",
@@ -599,7 +601,11 @@ def resolve_config_path(explicit_path: str | None) -> Path:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    return build_argument_parser().parse_args(argv)
+    parser = build_argument_parser()
+    if not (sys.argv[1:] if argv is None else argv):
+        parser.print_help(sys.stderr)
+        parser.exit(2)
+    return parser.parse_args(argv)
 
 
 def parse_key(name: str) -> int:
