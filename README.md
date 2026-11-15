@@ -183,6 +183,13 @@ keyswap test
 keyswap --config ./config/config.json test
 ```
 
+Running `keyswap` or `keyswap.py` without arguments prints the help and exits
+with status 2 instead of starting the daemon. The systemd unit starts it with
+`keyswap.py run`, and `keyswap run` does the same in the foreground. A unit
+written by an older version has no `run` argument and will fail to start: after
+updating a source checkout, run `./setup-local-keyswap.sh` again; after updating
+the package, run `systemctl --user daemon-reload` and restart the service.
+
 Control the existing systemd user service:
 
 ```bash
