@@ -139,9 +139,19 @@ Add, replace, or delete mappings:
 keyswap add substitution C-nk_minus "="
 keyswap add expansion :phone "1234567890"
 keyswap add expansion :phone "new value" --force
-keyswap delete substitution C-nk_minus
+keyswap delete C-nk_minus
+keyswap delete :phone
 keyswap delete expansion :phone
 ```
+
+`delete` searches both substitutions and expansions when the type is omitted.
+If the same trigger exists in both, it refuses and asks for the type.
+Substitution combos match regardless of modifier order, so `S-C-g` finds
+`C-S-g`. Expansion triggers must match exactly.
+
+While the service is running, typing an expansion trigger in the terminal
+expands it. Break the trigger with shell quoting so the daemon never sees it
+whole, for example `keyswap delete ':ph''one'` or `keyswap delete ':phon\e'`.
 
 The CLI and JSON configuration both call typed replacements “expansions” and
 store them under `"expansions"`. Changes are validated before the original file

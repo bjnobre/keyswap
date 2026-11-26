@@ -550,9 +550,20 @@ def build_argument_parser() -> argparse.ArgumentParser:
         help="Replace an existing mapping with the same trigger",
     )
 
-    delete_parser = subparsers.add_parser("delete", help="Delete a configured mapping")
-    delete_parser.add_argument("mapping_type", choices=("substitution", "expansion"))
-    delete_parser.add_argument("trigger")
+    delete_parser = subparsers.add_parser(
+        "delete",
+        help="Delete a configured mapping",
+        usage="%(prog)s [-h] [{substitution,expansion}] trigger",
+        description=(
+            "Delete a mapping by its trigger. The type is optional: without it, "
+            "both substitutions and expansions are searched."
+        ),
+    )
+    delete_parser.add_argument(
+        "delete_arguments",
+        nargs="+",
+        metavar="[{substitution,expansion}] trigger",
+    )
 
     subparsers.add_parser("test", help="Validate the configuration")
     service_help = {
@@ -757,6 +768,35 @@ def list_config(config_path: Path, category: str) -> None:
             print(f"  {trigger!r} -> {replacement!r}")
 
 
+def combo_identity(combo: str) -> tuple[frozenset[str], int] | None:
+    """Return the order-independent identity of a combo, or None if invalid."""
+    try:
+        modifiers, main_key = parse_combo(combo)
+    except ValueError:
+        return None
+    return frozenset(modifiers), main_key
+
+
+def find_mapping_trigger(section: dict, mapping_type: str, trigger: str) -> str | None:
+    """Find the stored trigger matching the given one.
+
+    Expansion triggers match exactly. Substitution combos also match when they
+    name the same modifiers and key in another order or letter case (S-C-g
+    matches C-S-g).
+    """
+    if trigger in section:
+        return trigger
+    if mapping_type != "substitution":
+        return None
+    identity = combo_identity(trigger)
+    if identity is None:
+        return None
+    for stored in section:
+        if combo_identity(stored) == identity:
+            return stored
+    return None
+
+
 def add_mapping(
     config_path: Path,
     mapping_type: str,
@@ -767,26 +807,66 @@ def add_mapping(
     raw = load_raw_config(config_path)
     section_name = mapping_section(mapping_type)
     section = raw.setdefault(section_name, {})
-    if trigger in section and not force:
+    existing = find_mapping_trigger(section, mapping_type, trigger)
+    if existing is not None and not force:
         raise ValueError(
-            f"{mapping_type} {trigger!r} already exists; use --force to replace it"
+            f"{mapping_type} {existing!r} already exists; use --force to replace it"
         )
+    if existing is not None:
+        trigger = existing
     section[trigger] = replacement
     validate_raw_config(raw, config_path)
     write_config_atomically(config_path, raw)
     print(f"added {mapping_type} {trigger!r} -> {replacement!r}")
 
 
-def delete_mapping(config_path: Path, mapping_type: str, trigger: str) -> None:
+MAPPING_TYPES = ("substitution", "expansion")
+
+
+def parse_delete_arguments(arguments: list[str]) -> tuple[str | None, str]:
+    """Split `delete` arguments into an optional mapping type and the trigger."""
+    if len(arguments) == 1:
+        return None, arguments[0]
+    if len(arguments) == 2 and arguments[0] in MAPPING_TYPES:
+        return arguments[0], arguments[1]
+    if len(arguments) == 2:
+        raise ValueError(
+            f"invalid mapping type {arguments[0]!r} "
+            f"(choose from {', '.join(MAPPING_TYPES)}); "
+            "quote the trigger if it contains spaces"
+        )
+    raise ValueError(
+        "delete takes a trigger, optionally preceded by the mapping type; "
+        "quote the trigger if it contains spaces"
+    )
+
+
+def delete_mapping(config_path: Path, mapping_type: str | None, trigger: str) -> None:
     raw = load_raw_config(config_path)
-    section_name = mapping_section(mapping_type)
-    section = raw.get(section_name, {})
-    if trigger not in section:
-        raise ValueError(f"{mapping_type} {trigger!r} does not exist")
-    del section[trigger]
+    candidate_types = MAPPING_TYPES if mapping_type is None else (mapping_type,)
+    matches = []
+    for candidate_type in candidate_types:
+        section = raw.get(mapping_section(candidate_type), {})
+        existing = find_mapping_trigger(section, candidate_type, trigger)
+        if existing is not None:
+            matches.append((candidate_type, existing))
+
+    if not matches:
+        kind = mapping_type or "mapping"
+        raise ValueError(f"{kind} {trigger!r} does not exist")
+    if len(matches) > 1:
+        found = ", ".join(f"{kind} {name!r}" for kind, name in matches)
+        raise ValueError(
+            f"{trigger!r} matches more than one mapping ({found}); "
+            "pass the mapping type: keyswap delete {substitution,expansion} TRIGGER"
+        )
+
+    matched_type, existing = matches[0]
+    section = raw[mapping_section(matched_type)]
+    replacement = section.pop(existing)
     validate_raw_config(raw, config_path)
     write_config_atomically(config_path, raw)
-    print(f"deleted {mapping_type} {trigger!r}")
+    print(f"deleted {matched_type} {existing!r} -> {replacement!r}")
 
 
 def validate_raw_config(raw: dict[str, Any], config_path: Path) -> None:
@@ -2102,7 +2182,8 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
         if args.command == "delete":
-            delete_mapping(config_path, args.mapping_type, args.trigger)
+            mapping_type, trigger = parse_delete_arguments(args.delete_arguments)
+            delete_mapping(config_path, mapping_type, trigger)
             return 0
         if args.command == "test":
             load_config(config_path)
