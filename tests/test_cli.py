@@ -128,6 +128,100 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result, 0)
         self.assertNotIn(":sig", self.read_config()["expansions"])
 
+    def test_delete_substitution_ignores_modifier_order(self):
+        self.config["substitutions"] = {"A-C-S-g": "great"}
+        self.write_config()
+
+        result, stdout, _stderr = self.run_cli("delete", "substitution", "S-C-A-G")
+
+        self.assertEqual(result, 0)
+        self.assertIn("'A-C-S-g'", stdout)
+        self.assertEqual(self.read_config()["substitutions"], {})
+
+    def test_add_detects_duplicate_in_other_modifier_order(self):
+        self.config["substitutions"] = {"C-S-g": "old"}
+        self.write_config()
+        before = self.config_path.read_text(encoding="utf-8")
+
+        result, _stdout, stderr = self.run_cli("add", "substitution", "S-C-g", "new")
+
+        self.assertEqual(result, 2)
+        self.assertIn("'C-S-g' already exists", stderr)
+        self.assertEqual(self.config_path.read_text(encoding="utf-8"), before)
+
+    def test_add_force_replaces_combo_written_in_other_order(self):
+        self.config["substitutions"] = {"C-S-g": "old"}
+        self.write_config()
+
+        result, _stdout, _stderr = self.run_cli(
+            "add", "substitution", "S-C-g", "new", "--force"
+        )
+
+        self.assertEqual(result, 0)
+        self.assertEqual(self.read_config()["substitutions"], {"C-S-g": "new"})
+
+    def test_delete_expansion_requires_exact_trigger(self):
+        before = self.config_path.read_text(encoding="utf-8")
+
+        result, _stdout, stderr = self.run_cli("delete", "expansion", ":SIG")
+
+        self.assertEqual(result, 2)
+        self.assertIn("does not exist", stderr)
+        self.assertEqual(self.config_path.read_text(encoding="utf-8"), before)
+
+    def test_delete_without_type_finds_expansion(self):
+        result, stdout, stderr = self.run_cli("delete", ":sig")
+
+        self.assertEqual(result, 0)
+        self.assertEqual(stderr, "")
+        self.assertIn("deleted expansion ':sig' -> 'Kind regards'", stdout)
+        self.assertEqual(self.read_config()["expansions"], {})
+        self.assertEqual(self.read_config()["substitutions"], {"C-nk_minus": "="})
+
+    def test_delete_without_type_finds_substitution(self):
+        result, stdout, _stderr = self.run_cli("delete", "C-nk_minus")
+
+        self.assertEqual(result, 0)
+        self.assertIn("deleted substitution 'C-nk_minus'", stdout)
+        self.assertEqual(self.read_config()["substitutions"], {})
+        self.assertEqual(self.read_config()["expansions"], {":sig": "Kind regards"})
+
+    def test_delete_without_type_refuses_ambiguous_trigger(self):
+        self.config["expansions"]["C-nk_minus"] = "text"
+        self.write_config()
+        before = self.config_path.read_text(encoding="utf-8")
+
+        result, _stdout, stderr = self.run_cli("delete", "C-nk_minus")
+
+        self.assertEqual(result, 2)
+        self.assertIn("more than one mapping", stderr)
+        self.assertEqual(self.config_path.read_text(encoding="utf-8"), before)
+
+    def test_delete_with_type_resolves_ambiguous_trigger(self):
+        self.config["expansions"]["C-nk_minus"] = "text"
+        self.write_config()
+
+        result, _stdout, _stderr = self.run_cli("delete", "expansion", "C-nk_minus")
+
+        self.assertEqual(result, 0)
+        self.assertNotIn("C-nk_minus", self.read_config()["expansions"])
+        self.assertEqual(self.read_config()["substitutions"], {"C-nk_minus": "="})
+
+    def test_delete_without_type_reports_missing_trigger(self):
+        before = self.config_path.read_text(encoding="utf-8")
+
+        result, _stdout, stderr = self.run_cli("delete", ":missing")
+
+        self.assertEqual(result, 2)
+        self.assertIn("mapping ':missing' does not exist", stderr)
+        self.assertEqual(self.config_path.read_text(encoding="utf-8"), before)
+
+    def test_delete_rejects_unknown_type(self):
+        result, _stdout, stderr = self.run_cli("delete", "sequence", ":sig")
+
+        self.assertEqual(result, 2)
+        self.assertIn("invalid mapping type 'sequence'", stderr)
+
     def test_legacy_sequences_key_is_rejected(self):
         self.config["sequences"] = self.config.pop("expansions")
         self.write_config()
