@@ -1,3 +1,12 @@
+keyswap (0.1.0-8) unstable; urgency=medium
+
+  * Let `keyswap delete TRIGGER` find the mapping without its type, refusing
+    when the trigger exists both as a substitution and as an expansion.
+  * Match substitution combos regardless of modifier order in add and delete.
+  * Refuse to start the daemon without arguments; use `keyswap run`.
+
+ -- Bene <bene@bjnobre.com>  Fri, 27 Nov 2026 14:03:30 -0400
+
 keyswap (0.1.0-7) unstable; urgency=medium
 
   * Wait for held keys to be released before grabbing a keyboard, so the
